@@ -571,3 +571,107 @@ kubectl get svc backend-service
 # 6. Test
 curl http://<EXTERNAL-IP>/health
 ```
+
+---
+
+## 12. Accessing & Inspecting the Database
+
+The backend uses **Azure SQL Database** (`heartdisease-sql.database.windows.net` / `heartdiseasedb`) via `pyodbc`.
+
+### Connection details
+
+| Setting | Value |
+|---|---|
+| Server | `heartdisease-sql.database.windows.net` |
+| Database | `heartdiseasedb` |
+| Username | `sqladmin` |
+| Password | `HeartDisease@2026!` |
+| Driver | ODBC Driver 18 for SQL Server |
+
+### Option 1 -- Azure Portal (GUI)
+
+1. Portal → SQL databases → `heartdiseasedb`
+2. Click **Query editor** in the left menu
+3. Login with `sqladmin` / `HeartDisease@2026!`
+4. Run any SQL query directly in the browser
+
+### Option 2 -- sqlcmd (local machine)
+
+```bash
+# List all tables
+sqlcmd -S heartdisease-sql.database.windows.net -d heartdiseasedb -U sqladmin -P "HeartDisease@2026!" -Q "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"
+
+# Count predictions
+sqlcmd -S heartdisease-sql.database.windows.net -d heartdiseasedb -U sqladmin -P "HeartDisease@2026!" -Q "SELECT COUNT(*) AS total FROM predictions"
+
+# Recent predictions
+sqlcmd -S heartdisease-sql.database.windows.net -d heartdiseasedb -U sqladmin -P "HeartDisease@2026!" -Q "SELECT TOP 10 * FROM predictions ORDER BY created_at DESC"
+
+# Count by risk level
+sqlcmd -S heartdisease-sql.database.windows.net -d heartdiseasedb -U sqladmin -P "HeartDisease@2026!" -Q "SELECT prediction, COUNT(*) AS count FROM predictions GROUP BY prediction"
+
+# List users
+sqlcmd -S heartdisease-sql.database.windows.net -d heartdiseasedb -U sqladmin -P "HeartDisease@2026!" -Q "SELECT id, username, role, created_at FROM users"
+```
+
+### Option 3 -- From inside the backend pod (kubectl exec)
+
+```bash
+# Get the pod name
+kubectl get pods -l app=backend
+
+# Open a shell inside the pod
+kubectl exec -it <backend-pod-name> -- /bin/bash
+
+# Inside the pod, query using Python
+python3 -c "
+import pyodbc, os
+conn = pyodbc.connect(os.environ['SQL_CONNECTION_STRING'])
+cursor = conn.cursor()
+cursor.execute('SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE=\'BASE TABLE\'')
+for row in cursor: print(row)
+"
+```
+
+### Option 4 -- Via the backend API (easiest)
+
+```powershell
+# Login and get token
+$token = (Invoke-RestMethod -Uri "http://57.158.83.211/api/login" -Method POST -ContentType "application/json" -Body '{"username":"admin","password":"admin123"}').token
+
+# Get stats (total predictions, risk breakdown)
+Invoke-RestMethod -Uri "http://57.158.83.211/api/stats" -Headers @{Authorization="Bearer $token"}
+
+# Get all predictions
+Invoke-RestMethod -Uri "http://57.158.83.211/api/predictions" -Headers @{Authorization="Bearer $token"}
+
+# Get all users
+Invoke-RestMethod -Uri "http://57.158.83.211/api/users" -Headers @{Authorization="Bearer $token"}
+```
+
+### Useful SQL queries reference
+
+```sql
+-- List all tables
+SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE='BASE TABLE';
+
+-- Count predictions
+SELECT COUNT(*) AS total FROM predictions;
+
+-- Recent 10 predictions
+SELECT TOP 10 * FROM predictions ORDER BY created_at DESC;
+
+-- Predictions grouped by risk level
+SELECT prediction, COUNT(*) AS count FROM predictions GROUP BY prediction;
+
+-- List all users (without passwords)
+SELECT id, username, role, created_at FROM users;
+
+-- Predictions by a specific user
+SELECT * FROM predictions WHERE username = 'admin' ORDER BY created_at DESC;
+
+-- Check database size
+SELECT DB_NAME() AS database_name,
+       SUM(size * 8 / 1024) AS size_mb
+FROM sys.database_files;
+```
